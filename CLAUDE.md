@@ -59,3 +59,9 @@
 
 ## 操作手冊（2026-11-20 補上）
 `manual.html`：玩法、操作、排行榜、加入主畫面、常見狀況、完整創作者區塊（證照 7 筆、經歷 18 筆）、手冊訪客計數器 `page_id=m255525.<id>.manual`。入口在遊戲頁尾創作者那一行「📖 操作手冊」；已加進 `service-worker.js` 的 `SHELL_FILES` 並升 `CACHE_NAME`。使用警語入口在訪客計數器旁、首次造訪跳出一次（localStorage `mkw.<repo>.seen`）。
+
+## 版面、座標與鏡頭修正（2026-12-22）
+- **畫布大小用 `#app` 的 `clientWidth/Height`（ResizeObserver），指標座標要扣 `app.offsetLeft/Top`**：原本用 `window.innerHeight`，有跑馬燈時 `#app` 矮 26px，畫面被壓扁、刀光與判定偏離游標。
+- `.screen` 可捲動，置中靠首尾子元素的 auto margin，**不可改回 `justify-content:center`**（矮螢幕上緣會被切掉且捲不到）。
+- 遊戲進行中 `body.playing` 會收起 `#mkfb-host`（回饋按鈕會蓋住水果並攔截觸控），結算後恢復。
+- 進滑鼠模式一律 `stopCamera()`（含模型載入失敗、鏡頭較晚開啟的情況）。SW 快取升 v3。

@@ -88,10 +88,14 @@
   /* ===== 覆蓋畫面（開始 / 結算） ===== */
   .screen {
     position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 18px; text-align: center;
+    align-items: center; justify-content: flex-start; gap: 18px; text-align: center;
     color: #fff; background: radial-gradient(ellipse at 50% 30%, #1b2a55 0%, #0b1020 70%);
-    z-index: 10; padding: 24px;
+    z-index: 10; padding: 24px; overflow-y: auto;
   }
+  /* 內容比螢幕高時要能捲到最上面：用 auto margin 置中，不能用 justify-content:center（上緣會被切掉） */
+  .screen > * { flex-shrink: 0; }
+  .screen > :first-child { margin-top: auto; }
+  .screen > :last-child { margin-bottom: auto; }
   .screen.hidden { display: none; }
   #gameover-screen { background: rgba(8, 12, 30, .82); backdrop-filter: blur(6px); }
   .title { font-size: clamp(38px, 8vw, 72px); font-weight: 900; letter-spacing: 6px;
@@ -143,6 +147,24 @@
   #lb-list .lb-mode { opacity: .85; flex-shrink: 0; }
   #lb-list .lb-score { font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }
   #lb-list .lb-empty { opacity: .6; text-align: center; padding: 8px; justify-content: center; }
+
+  /* 小螢幕：縮小間距；底部留白，避免右下角回饋按鈕蓋住最後一行 */
+  @media (max-width: 700px), (max-height: 720px) {
+    .screen { gap: 12px; padding: 14px 16px 76px; }
+    .subtitle { font-size: 15px; line-height: 1.7; }
+  }
+  /* 手機橫放：開始按鈕不用捲動就看得到 */
+  @media (max-height: 500px) {
+    .screen { gap: 8px; }
+    .title { font-size: 30px; }
+    .fruit-row { display: none; }
+    .subtitle { font-size: 13px; line-height: 1.55; max-width: 720px; }
+    .btn { font-size: 18px; padding: 10px 40px; }
+    .btn.secondary { font-size: 14px; padding: 7px 22px; }
+  }
+
+  /* 遊戲進行中收起回饋按鈕：會蓋住右下角的水果並攔截滑鼠／觸控 */
+  body.playing #mkfb-host { display: none !important; }
 
   /* 炸彈爆炸震屏 */
   @keyframes shake {
@@ -338,11 +360,13 @@ function sfxMiss() {
 let W = 0, H = 0;
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth; H = window.innerHeight;
+  // 用 #app 的實際大小，不能用 window.innerHeight：有跑馬燈時 #app 會矮 26px，畫面會被壓扁、座標會偏
+  W = app.clientWidth; H = app.clientHeight;
   canvas.width = W * dpr; canvas.height = H * dpr;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener('resize', resize);
+if (window.ResizeObserver) new ResizeObserver(resize).observe(app);   // 跑馬燈晚出現時也要重算
 resize();
 
 /* ---------- 攝影機（支援多鏡頭／USB cam 選擇） ---------- */
@@ -507,11 +531,11 @@ function segCircle(x1, y1, x2, y2, cx, cy, r) {
 function bindPointer() {
   canvas.addEventListener('pointermove', e => {
     if (G.mode !== 'mouse') return;
-    pushBladePoint('mouse', e.clientX, e.clientY, performance.now());
+    pushBladePoint('mouse', e.clientX - app.offsetLeft, e.clientY - app.offsetTop, performance.now());
   });
   canvas.addEventListener('pointerdown', e => {
     if (G.mode !== 'mouse') return;
-    pushBladePoint('mouse', e.clientX, e.clientY, performance.now());
+    pushBladePoint('mouse', e.clientX - app.offsetLeft, e.clientY - app.offsetTop, performance.now());
   });
 }
 
@@ -746,6 +770,7 @@ requestAnimationFrame(loop);
 /* ---------- 流程控制 ---------- */
 function startGame() {
   G.state = 'playing';
+  document.body.classList.add('playing');
   G.score = 0; G.lives = MAX_LIVES;
   G.fruits = []; G.halves = []; G.particles = []; G.floaters = [];
   G.blades.clear();
@@ -788,6 +813,7 @@ function renderLB(list) {
 
 function gameOver(win = false) {
   G.state = 'gameover';
+  document.body.classList.remove('playing');
   const isNew = G.score > G.best;
   if (isNew) { G.best = G.score; localStorage.setItem('fnc-best', G.best); }
   $('gameover-emoji').textContent = win ? '🎉' : '🏁';
@@ -812,17 +838,28 @@ function gameOver(win = false) {
 function setMode(mode) {
   G.mode = mode;
   $('mode-badge').textContent = mode === 'cam' ? '📷 體感模式：揮動食指切水果' : '🖱️ 滑鼠模式：移動游標切水果';
-  if (mode === 'cam') { video.classList.add('on'); $('veil').classList.add('on'); }
+  video.classList.toggle('on', mode === 'cam');
+  $('veil').classList.toggle('on', mode === 'cam');
+  if (mode !== 'cam') stopCamera();
+}
+
+/* 改用滑鼠時關掉鏡頭，不讓攝影機燈一直亮著 */
+function stopCamera() {
+  if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+  currentStream = null;
+  video.srcObject = null;
 }
 
 async function startCam() {
   const btn = $('start-btn'), msg = $('loading-msg');
   btn.disabled = true;
+  let camReady = null;
   try {
     msg.innerHTML = '<span class="spin">⏳</span> 開啟攝影機並載入手部追蹤模型…';
     // 下拉選單有選擇就用它，否則用上次記憶的鏡頭
     const chosen = $('cam-select').value || localStorage.getItem('fnc-cam') || null;
-    await Promise.all([initCamera(chosen), landmarker ? Promise.resolve() : initLandmarker()]);
+    camReady = initCamera(chosen);
+    await Promise.all([camReady, landmarker ? Promise.resolve() : initLandmarker()]);
     // 取得權限後才能列舉鏡頭：若沒指定過鏡頭且偵測到 USB 外接鏡頭，自動切換過去
     const cams = await refreshCamPicker();
     if (!chosen) {
@@ -846,6 +883,8 @@ async function startCam() {
     console.warn('攝影機/模型初始化失敗，退回滑鼠模式', e);
     msg.textContent = '⚠️ ' + camErrorText(e) + '，已改用滑鼠模式';
     setMode('mouse');
+    // 模型先失敗、鏡頭較晚才開啟時，也要把鏡頭關掉
+    if (camReady) camReady.then(() => { if (G.mode !== 'cam') stopCamera(); }, () => {});
     setTimeout(startGame, 1800);
   } finally {
     btn.disabled = false;
